@@ -29,6 +29,8 @@ class Provider:
     name: str
     base_url: str
     api_key_env: str = ""
+    timeout_seconds: int | None = None
+    max_retries: int = 0
 
 
 @dataclass(frozen=True)
@@ -62,6 +64,8 @@ def load_config(path: str | Path) -> AppConfig:
     try:
         with Path(path).open("rb") as handle:
             raw = tomllib.load(handle)
+    except OSError:
+        raise
     except tomllib.TOMLDecodeError as exc:
         raise ConfigError(f"Invalid TOML: {exc}") from exc
 
@@ -90,11 +94,21 @@ def load_config(path: str | Path) -> AppConfig:
         item = _require_table(value, f"[providers.{name}]")
         base_url = item.get("base_url")
         api_key_env = item.get("api_key_env", "")
+        provider_timeout = item.get("timeout_seconds")
+        retries = item.get("max_retries", 0)
         if not isinstance(base_url, str) or not base_url.startswith(("http://", "https://")):
             raise ConfigError(f"providers.{name}.base_url must be an http:// or https:// URL")
         if not isinstance(api_key_env, str):
             raise ConfigError(f"providers.{name}.api_key_env must be a string")
-        providers[name] = Provider(name, base_url.rstrip("/"), api_key_env)
+        if provider_timeout is not None and (
+            type(provider_timeout) is not int or not 1 <= provider_timeout <= 3600
+        ):
+            raise ConfigError(f"providers.{name}.timeout_seconds must be between 1 and 3600")
+        if type(retries) is not int or not 0 <= retries <= 5:
+            raise ConfigError(f"providers.{name}.max_retries must be between 0 and 5")
+        providers[name] = Provider(
+            name, base_url.rstrip("/"), api_key_env, provider_timeout, retries
+        )
 
     models_raw = _require_table(raw.get("models", {}), "[models]")
     if not models_raw:
