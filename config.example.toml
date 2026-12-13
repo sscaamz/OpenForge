@@ -1,0 +1,31 @@
+# Copy this file to config.toml and edit it.
+# Provider API keys are read from environment variables, never from this file.
+
+[gateway]
+host = "127.0.0.1"
+port = 8787
+timeout_seconds = 90
+# Optional: name of an environment variable containing the key clients must send.
+# Leave empty to disable client authentication (safe only on loopback).
+client_api_key_env = ""
+
+# Local Ollama example. Ollama's OpenAI-compatible endpoint usually needs no key.
+[providers.ollama]
+base_url = "http://127.0.0.1:11434/v1"
+api_key_env = ""
+
+# Example hosted OpenAI-compatible provider.
+# Set EXAMPLE_API_KEY in your shell before starting ForgeRoute.
+[providers.cloud]
+base_url = "https://api.example.com/v1"
+api_key_env = "EXAMPLE_API_KEY"
+
+# Clients use these aliases in their model field.
+[models.quick]
+provider = "cloud"
+upstream_model = "your-fast-model"
+fallbacks = ["ollama:llama3.2"]
+
+[models.local]
+provider = "ollama"
+upstream_model = "llama3.2"
