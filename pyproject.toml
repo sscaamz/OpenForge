@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "forgeroute"
-version = "0.1.0"
+version = "0.2.0"
 description = "A self-hosted gateway for OpenAI-compatible model APIs"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -27,3 +27,7 @@ forgeroute = "forgeroute.__main__:main"
 
 [tool.setuptools.packages.find]
 include = ["forgeroute*"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
