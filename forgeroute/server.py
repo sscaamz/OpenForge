@@ -20,7 +20,7 @@ _RETRYABLE_STATUS = {408, 409, 425, 429}
 
 
 def _json_bytes(value: dict[str, Any]) -> bytes:
-    return json.dumps(value, separators=(",", ":")).encode("utf-8")
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
 class GatewayHandler(BaseHTTPRequestHandler):
@@ -89,7 +89,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
             self._send_json(400, {"error": {"message": "Invalid Content-Length", "type": "invalid_request_error"}})
             return
         if length < 1 or length > _MAX_BODY:
-            self._send_json(413 if length > _MAX_BODY else 400, {"error": {"message": "Request body is empty or too large", "type": "invalid_request_error"}})
+            status = 413 if length > _MAX_BODY else 400
+            self._send_json(status, {"error": {"message": "Request body is empty or too large", "type": "invalid_request_error"}})
             return
 
         try:
@@ -115,7 +116,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
         wants_stream = payload.get("stream") is True
         last_error: tuple[int, bytes, str] | None = None
 
-        for index, route in enumerate(routes):
+        for route in routes:
             upstream_payload = dict(payload, model=route.model)
             try:
                 response = self._open_upstream(route, upstream_payload)
@@ -129,19 +130,29 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 continue
             except (urllib.error.URLError, TimeoutError, socket.timeout, OSError) as exc:
                 message = str(getattr(exc, "reason", exc))
-                last_error = (502, _json_bytes({"error": {"message": message, "type": "upstream_error"}}), "application/json")
+                last_error = (
+                    502,
+                    _json_bytes({"error": {"message": message, "type": "upstream_error"}}),
+                    "application/json",
+                )
                 continue
 
             self._copy_upstream_response(response, stream=wants_stream)
             return
 
         if last_error is None:
-            last_error = (502, _json_bytes({"error": {"message": "No upstream route succeeded", "type": "upstream_error"}}), "application/json")
+            last_error = (
+                502,
+                _json_bytes({"error": {"message": "No upstream route succeeded", "type": "upstream_error"}}),
+                "application/json",
+            )
         self._send_upstream_error(*last_error)
 
     def _open_upstream(self, route: UpstreamRoute, payload: dict[str, Any]):
-        body = _json_bytes(payload)
-        headers = {"Content-Type": "application/json", "Accept": "text/event-stream" if payload.get("stream") else "application/json"}
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "text/event-stream" if payload.get("stream") else "application/json",
+        }
         if route.provider.api_key_env:
             api_key = os.environ.get(route.provider.api_key_env)
             if not api_key:
@@ -151,7 +162,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
             headers["Authorization"] = f"Bearer {api_key}"
         request = urllib.request.Request(
             f"{route.provider.base_url}/chat/completions",
-            data=body,
+            data=_json_bytes(payload),
             headers=headers,
             method="POST",
         )
