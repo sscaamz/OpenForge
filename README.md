@@ -1,132 +1,134 @@
-# OpenForge
+# ForgeRoute
 
-A small, self-hosted gateway for OpenAI-compatible chat APIs. Point your existing tools at one local endpoint, choose a model alias, and switch providers in a TOML file — without changing clients or handing prompts to another routing service.
+ForgeRoute is a lightweight, self-hosted gateway for OpenAI-compatible chat APIs. Point your apps at one local endpoint, give them stable model aliases, and route requests to hosted providers or local inference servers without changing client configuration.
 
-**ForgeRoute** is the gateway included in this repository. It uses Python's standard library and has no runtime dependencies.
+It uses Python's standard library at runtime. No database, account, telemetry service, or hosted control plane is required.
 
-## Why
+## What it does
 
-- Keep provider credentials on your own machine.
-- Use one local API endpoint for cloud APIs, local inference servers, or both.
-- Give clients stable model names while changing the provider behind them.
-- Configure ordered fallbacks for when a provider is unavailable.
-- No accounts, telemetry, hosted control plane, or vendor lock-in.
+- **One endpoint:** OpenAI-compatible `/v1/chat/completions` and `/v1/models`.
+- **Model aliases:** expose names such as `quick` or `local`, independently of upstream model IDs.
+- **Automatic fallback:** try configured providers in order when a provider is unavailable or overloaded.
+- **Retries:** set a bounded retry count and timeout per provider.
+- **Streaming:** forwards streaming responses without buffering the full completion.
+- **Credential isolation:** provider keys are read from environment variables and never stored in TOML.
+- **Optional client authentication:** protect the local gateway with a bearer token.
+- **Small footprint:** threaded HTTP server, TOML config, Python 3.11+.
 
-## Requirements
-
-- Python 3.11 or newer
-- One or more OpenAI-compatible API endpoints (Ollama, LM Studio, vLLM, or a hosted provider)
+ForgeRoute forwards requests to OpenAI-compatible endpoints. It does not translate provider-specific APIs with incompatible request formats.
 
 ## Quick start
+
+Requires Python 3.11 or newer.
 
 ```sh
 git clone https://github.com/sscaamz/OpenForge.git
 cd OpenForge
 cp config.example.toml config.toml
-```
-
-Edit `config.toml` with your provider URLs and model names. If using a hosted provider, export its API key:
-
-```sh
-export EXAMPLE_API_KEY="your-key"
-python -m forgeroute --config config.toml
-```
-
-The gateway listens on `127.0.0.1:8787` by default. It can also be installed as a command:
-
-```sh
 python -m pip install .
+```
+
+Edit `config.toml` and export the secrets referenced by it:
+
+```sh
+export EXAMPLE_API_KEY="your-provider-key"
 forgeroute --config config.toml
 ```
 
-Check it:
+Or run without installing the command:
 
 ```sh
-curl http://127.0.0.1:8787/health
-curl http://127.0.0.1:8787/v1/models
+python -m forgeroute --config config.toml
 ```
 
-Send a chat completion:
+The default listener is `127.0.0.1:8787`.
 
-```sh
-curl http://127.0.0.1:8787/v1/chat/completions \
-  -H 'Content-Type: application/json' \
-  -H 'Authorization: Bearer local-gateway' \
-  -d '{
-    "model": "quick",
-    "messages": [{"role": "user", "content": "Explain DNS in two sentences."}]
-  }'
-```
+## Configure routes
 
-The local bearer token is optional by default. Set `gateway.client_api_key_env` if you want the gateway to require a client token.
-
-## Configuration
-
-See [config.example.toml](config.example.toml).
-
-- **providers** define upstream OpenAI-compatible endpoints.
-- **models** define the public model names your clients use.
-- **fallbacks** list alternate provider/model pairs in the order they should be tried.
-
-Provider API keys are read from environment variables at runtime. They are never written to logs or returned by the API.
-
-Example:
+See [config.example.toml](config.example.toml). A provider defines an OpenAI-compatible base URL, an optional API-key environment variable, an optional timeout, and a retry count.
 
 ```toml
 [gateway]
 host = "127.0.0.1"
 port = 8787
 timeout_seconds = 90
-client_api_key_env = ""
+client_api_key_env = "FORGEROUTE_CLIENT_KEY"
 
-[providers.local]
+[providers.ollama]
 base_url = "http://127.0.0.1:11434/v1"
-api_key_env = ""
+timeout_seconds = 180
+max_retries = 0
 
 [providers.cloud]
 base_url = "https://api.example.com/v1"
 api_key_env = "EXAMPLE_API_KEY"
+timeout_seconds = 60
+max_retries = 1
 
 [models.quick]
 provider = "cloud"
 upstream_model = "fast-chat-model"
-fallbacks = ["local:small-model"]
+fallbacks = ["ollama:llama3.2"]
+
+[models.local]
+provider = "ollama"
+upstream_model = "llama3.2"
 ```
 
-A fallback is written as `provider-name:upstream-model-name`. The gateway tries the primary route first, then each fallback. Temporary/network errors and upstream 5xx/408/409/425/429 responses trigger fallback. Other upstream 4xx responses are returned directly.
+A fallback is written as `provider-name:upstream-model-name`. ForgeRoute tries the primary route first, then each fallback. Retryable upstream statuses include 408, 409, 425, 429, and 5xx. Network and timeout errors also trigger retries and then fallback. Other upstream 4xx responses are returned directly.
 
-## Client setup
+## Connect a client
 
-Use these values in any client that supports a custom OpenAI-compatible base URL:
+Use these values in any app that supports a custom OpenAI-compatible base URL:
 
 | Setting | Value |
 | --- | --- |
 | Base URL | `http://127.0.0.1:8787/v1` |
-| API key | Any value, unless client authentication is configured |
-| Model | A name from the `[models]` section |
+| API key | Value of `FORGEROUTE_CLIENT_KEY` if client auth is enabled |
+| Model | One of the aliases in `[models.*]` |
 
-## API
+Example:
 
-- `GET /health` — gateway status
-- `GET /v1/models` — configured public model aliases
-- `POST /v1/chat/completions` — forwards a chat completion request
+```sh
+curl http://127.0.0.1:8787/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -H 'Authorization: Bearer YOUR_CLIENT_KEY' \
+  -d '{
+    "model": "quick",
+    "messages": [{"role": "user", "content": "Explain DNS in two sentences."}]
+  }'
+```
 
-Both ordinary and streaming chat-completion responses are forwarded. The gateway changes only the model field to the selected upstream model; it does not rewrite prompts or response content.
+If client authentication is disabled, omit the Authorization header. The default bind address is loopback; do not expose the service publicly without enabling authentication and adding TLS/network controls.
 
-## Security notes
+## Endpoints
 
-- The default bind address is loopback (`127.0.0.1`). Do not expose the gateway to a network or the internet without understanding the risks.
-- If binding to a non-loopback address, configure `client_api_key_env` and put the gateway behind an appropriate TLS-terminating reverse proxy.
-- Keep provider keys in environment variables; do not commit real credentials to the config file.
-- The gateway forwards request bodies to the provider you selected. Review that provider's privacy and retention policy.
-- This is a lightweight personal gateway, not a hardened multi-tenant service.
+| Endpoint | Description |
+| --- | --- |
+| `GET /health` | Liveness check |
+| `GET /ready` | Readiness and configured route counts |
+| `GET /v1/models` | Public model aliases |
+| `POST /v1/chat/completions` | Chat completion proxy |
+
+Request bodies are limited to 10 MiB. Logs include request metadata but never prompt bodies or authorization headers.
 
 ## Development
 
+No runtime dependencies are needed. Run the test suite with:
+
 ```sh
 python -m unittest discover -s tests -v
-python -m forgeroute --help
 ```
+
+GitHub Actions runs the suite on Python 3.11, 3.12, and 3.13 for pushes and pull requests.
+
+## Security
+
+- Never commit real API keys or a populated `config.toml`.
+- Keep the gateway bound to localhost unless you have configured client authentication and network protections.
+- Use HTTPS upstream URLs for hosted providers.
+- ForgeRoute forwards prompts to the provider selected by your route. Review that provider's privacy and retention policies.
+- This is a personal-use gateway, not a hardened multi-tenant service.
 
 ## License
 
