@@ -13,12 +13,16 @@ client_api_key_env = ""
 [providers.ollama]
 base_url = "http://127.0.0.1:11434/v1"
 api_key_env = ""
+timeout_seconds = 180
+max_retries = 0
 
 # Example hosted OpenAI-compatible provider.
 # Set EXAMPLE_API_KEY in your shell before starting ForgeRoute.
 [providers.cloud]
 base_url = "https://api.example.com/v1"
 api_key_env = "EXAMPLE_API_KEY"
+timeout_seconds = 90
+max_retries = 1
 
 # Clients use these aliases in their model field.
 [models.quick]
