@@ -15,11 +15,15 @@ from forgeroute.server import GatewayHandler, _json_bytes
 
 class FakeUpstream(BaseHTTPRequestHandler):
     requests = []
+    primary_failures_remaining = 0
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
         type(self).requests.append((body, self.headers.get("Authorization")))
-        status = 503 if body["model"] == "primary-model" else 200
+        status = 200
+        if body["model"] == "primary-model" and type(self).primary_failures_remaining:
+            type(self).primary_failures_remaining -= 1
+            status = 503
         payload = json.dumps({"model": body["model"], "choices": []}).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
@@ -47,6 +51,7 @@ class ServerTests(unittest.TestCase):
 
     def setUp(self):
         FakeUpstream.requests = []
+        FakeUpstream.primary_failures_remaining = 0
         self.config = AppConfig(
             GatewaySettings("127.0.0.1", 0, 3, "FORGEROUTE_TEST_KEY"),
             {
@@ -100,6 +105,7 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(FakeUpstream.requests[0][1], "Bearer provider-secret")
 
     def test_falls_back_to_next_provider(self):
+        FakeUpstream.primary_failures_remaining = 1
         with patch.dict(os.environ, {
             "FORGEROUTE_TEST_KEY": "client-secret",
             "UPSTREAM_TEST_KEY": "provider-secret",
@@ -110,6 +116,23 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(json.loads(response.read())["model"], "backup-model")
         self.assertEqual([item[0]["model"] for item in FakeUpstream.requests],
                          ["primary-model", "backup-model"])
+
+    def test_retries_provider_before_using_fallback(self):
+        self.config.providers["primary"] = Provider(
+            "primary", self.upstream_url, "UPSTREAM_TEST_KEY", 3, 1
+        )
+        GatewayHandler.config = self.config
+        FakeUpstream.primary_failures_remaining = 1
+        with patch.dict(os.environ, {
+            "FORGEROUTE_TEST_KEY": "client-secret",
+            "UPSTREAM_TEST_KEY": "provider-secret",
+        }):
+            response = self.request("/v1/chat/completions", {
+                "model": "chat", "messages": [{"role": "user", "content": "hello"}]
+            })
+        self.assertEqual(json.loads(response.read())["model"], "primary-model")
+        self.assertEqual([item[0]["model"] for item in FakeUpstream.requests],
+                         ["primary-model", "primary-model"])
 
     def test_unknown_model_returns_404(self):
         with patch.dict(os.environ, {"FORGEROUTE_TEST_KEY": "client-secret"}):
