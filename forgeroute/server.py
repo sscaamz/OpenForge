@@ -29,6 +29,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
     config: AppConfig
     server_version = "ForgeRoute"
     sys_version = ""
+    protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt: str, *args: Any) -> None:
         # Keep logs useful without ever printing request bodies or credentials.
@@ -60,6 +61,13 @@ class GatewayHandler(BaseHTTPRequestHandler):
 
         if self.path == "/health":
             self._send_json(200, {"status": "ok", "service": "forgeroute"})
+            return
+        if self.path == "/ready":
+            self._send_json(200, {
+                "status": "ready",
+                "providers": len(self.config.providers),
+                "models": len(self.config.models),
+            })
             return
         if self.path == "/v1/models":
             self._send_json(
@@ -98,8 +106,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
         except (json.JSONDecodeError, UnicodeDecodeError):
             self._send_json(400, {"error": {"message": "Request body must be valid JSON", "type": "invalid_request_error"}})
             return
-        if not isinstance(payload, dict) or not isinstance(payload.get("messages"), list):
-            self._send_json(400, {"error": {"message": "Expected a JSON object with a messages array", "type": "invalid_request_error"}})
+        if not isinstance(payload, dict) or not isinstance(payload.get("messages"), list) or not payload["messages"]:
+            self._send_json(400, {"error": {"message": "Expected a JSON object with a non-empty messages array", "type": "invalid_request_error"}})
             return
         alias = payload.get("model")
         if not isinstance(alias, str):
@@ -118,27 +126,33 @@ class GatewayHandler(BaseHTTPRequestHandler):
 
         for route in routes:
             upstream_payload = dict(payload, model=route.model)
-            try:
-                response = self._open_upstream(route, upstream_payload)
-            except urllib.error.HTTPError as exc:
-                body = exc.read()
-                content_type = exc.headers.get("Content-Type", "application/json")
-                last_error = (exc.code, body, content_type)
-                if exc.code not in _RETRYABLE_STATUS and exc.code < 500:
+            attempts = route.provider.max_retries + 1
+            for attempt in range(attempts):
+                try:
+                    response = self._open_upstream(route, upstream_payload)
+                except urllib.error.HTTPError as exc:
+                    body = exc.read()
+                    content_type = exc.headers.get("Content-Type", "application/json")
+                    last_error = (exc.code, body, content_type)
+                    if exc.code in _RETRYABLE_STATUS or exc.code >= 500:
+                        if attempt + 1 < attempts:
+                            continue
+                        break
                     self._send_upstream_error(*last_error)
                     return
-                continue
-            except (urllib.error.URLError, TimeoutError, socket.timeout, OSError) as exc:
-                message = str(getattr(exc, "reason", exc))
-                last_error = (
-                    502,
-                    _json_bytes({"error": {"message": message, "type": "upstream_error"}}),
-                    "application/json",
-                )
-                continue
+                except (urllib.error.URLError, TimeoutError, socket.timeout, OSError) as exc:
+                    message = str(getattr(exc, "reason", exc))
+                    last_error = (
+                        502,
+                        _json_bytes({"error": {"message": message, "type": "upstream_error"}}),
+                        "application/json",
+                    )
+                    if attempt + 1 < attempts:
+                        continue
+                    break
 
-            self._copy_upstream_response(response, stream=wants_stream)
-            return
+                self._copy_upstream_response(response, stream=wants_stream)
+                return
 
         if last_error is None:
             last_error = (
@@ -166,7 +180,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
             headers=headers,
             method="POST",
         )
-        return urllib.request.urlopen(request, timeout=self.config.gateway.timeout_seconds)
+        timeout = route.provider.timeout_seconds or self.config.gateway.timeout_seconds
+        return urllib.request.urlopen(request, timeout=timeout)
 
     def _send_upstream_error(self, status: int, body: bytes, content_type: str) -> None:
         self.send_response(status)
